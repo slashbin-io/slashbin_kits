@@ -1,4 +1,5 @@
 import type { Redis } from "ioredis";
+import { isJsonObject, withAttempts } from "./item-text.js";
 
 /** The Redis list operations DurableQueueClaim is allowed to use. Items are FIFO: push at head, claim at tail. */
 export interface QueueStore {
@@ -18,23 +19,28 @@ export interface QueueStore {
   deadLetterPush(deadKey: string, item: string): Promise<void>;
 
   /**
-   * Replays the OLDEST dead letter atomically (one Lua EVAL): RPOP deadKey, set attempts = 0, LPUSH queue.
-   * Returns the replayed item string, or null when deadKey is empty.
+   * Replays the OLDEST dead letter: sets its top-level attempts to 0 as text (every other byte unchanged),
+   * then moves it with one Lua EVAL that checks the destination is a list and the entry is still the oldest.
+   * Returns the replayed item string, or null when deadKey is empty. A dead letter that is not a JSON
+   * object, or a destination that is not a list, rejects and leaves both keys untouched.
    */
   replayOldest(deadKey: string, queue: string): Promise<string | null>;
 }
 
-// Redis cjson cannot tell an empty array from an empty object, so an empty array field in a replayed
-// item comes back as {}. Adopter items that carry empty arrays must tolerate that after a replay.
+// ARGV[1] is the entry read from the tail, ARGV[2] its replacement. Returns 1 when moved, 0 when the tail
+// changed since it was read. A non-list destination errors before anything is removed.
 const REPLAY_OLDEST_LUA = `
-local raw = redis.call('RPOP', KEYS[1])
-if not raw then return false end
-local item = cjson.decode(raw)
-item['attempts'] = 0
-local encoded = cjson.encode(item)
-redis.call('LPUSH', KEYS[2], encoded)
-return encoded
+local destination = redis.call('TYPE', KEYS[2])['ok']
+if destination ~= 'list' and destination ~= 'none' then
+  return redis.error_reply('replayOldest: destination is not a list')
+end
+if redis.call('LINDEX', KEYS[1], -1) ~= ARGV[1] then return 0 end
+redis.call('RPOP', KEYS[1])
+redis.call('LPUSH', KEYS[2], ARGV[2])
+return 1
 `;
+
+const REPLAY_ATTEMPTS = 10;
 
 /**
  * QueueStore over ioredis. Takes two connections: `client` for ordinary commands and `blockingClient`,
@@ -75,7 +81,15 @@ export class RedisQueueStore implements QueueStore {
   }
 
   async replayOldest(deadKey: string, queue: string): Promise<string | null> {
-    const replayed = await this.client.eval(REPLAY_OLDEST_LUA, 2, deadKey, queue);
-    return typeof replayed === "string" ? replayed : null;
+    for (let attempt = 0; attempt < REPLAY_ATTEMPTS; attempt++) {
+      const oldest = await this.client.lindex(deadKey, -1);
+      if (oldest === null) return null;
+      if (!isJsonObject(oldest)) {
+        throw new Error(`RedisQueueStore.replayOldest: oldest entry of "${deadKey}" is not a JSON object; left in place`);
+      }
+      const replacement = withAttempts(oldest, 0);
+      if ((await this.client.eval(REPLAY_OLDEST_LUA, 2, deadKey, queue, oldest, replacement)) === 1) return replacement;
+    }
+    throw new Error(`RedisQueueStore.replayOldest: "${deadKey}" kept changing under the replay; nothing moved`);
   }
 }

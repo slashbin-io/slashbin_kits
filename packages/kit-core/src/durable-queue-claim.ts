@@ -1,3 +1,4 @@
+import { isJsonObject, readAttempts, withAttempts } from "./item-text.js";
 import type { QueueStore } from "./queue-store.js";
 
 export type DeadLetterReason = "malformed" | "max-attempts";
@@ -16,28 +17,11 @@ export interface DurableQueueClaimOptions {
   deadLetter(item: string, reason: DeadLetterReason): Promise<void>;
 }
 
-type QueueItem = Record<string, unknown>;
-
-function parseObject(raw: string): QueueItem | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return null;
-  }
-  return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as QueueItem) : null;
-}
-
-function attemptsOf(item: QueueItem): number {
-  const { attempts } = item;
-  return typeof attempts === "number" && Number.isInteger(attempts) && attempts >= 0 ? attempts : 0;
-}
-
 /**
  * The only owner of a queue list and its processing list. At-least-once: an item is always in the queue,
  * in its processing list, or in the dead-letter sink. Downstream actions MUST be idempotent.
  *
- * An item is a UTF-8 JSON object string. The kit reads and writes only its `attempts` field.
+ * An item is a UTF-8 JSON object string. The kit reads and writes only its top-level `attempts` member, as text, so caller values are never re-encoded.
  */
 export class DurableQueueClaim {
   private readonly blockSeconds: number;
@@ -69,7 +53,7 @@ export class DurableQueueClaim {
     for (;;) {
       const raw = await this.store.blockingClaim(queue, processing, this.blockSeconds);
       if (raw === null) return null;
-      if (parseObject(raw) !== null) return raw;
+      if (isJsonObject(raw)) return raw;
       await deadLetter(raw, "malformed");
       await this.store.remove(processing, raw);
     }
@@ -81,19 +65,22 @@ export class DurableQueueClaim {
   }
 
   /**
-   * Call after the handler fails. Writes a NEW item with attempts + 1: requeued below maxAttempts,
+   * Call after the handler fails. Writes a NEW item with attempts + 1 and every other byte of the original: requeued below maxAttempts,
    * dead-lettered at it. The two Redis calls are not atomic, so a crash between them re-runs the item.
    * The kit does not sleep; backoff belongs to the adopter's loop. `reason` is the adopter's to log:
    * the kit has no logger and does not store it in the item.
    */
   async fail(item: string, reason: string): Promise<FailOutcome> {
     const { queue, processing, maxAttempts, deadLetter } = this.options;
-    const parsed = parseObject(item);
-    if (parsed === null) {
+    if (!isJsonObject(item)) {
       throw new Error(`DurableQueueClaim.fail: item is not a JSON object (handler failure: ${reason})`);
     }
-    const attempts = attemptsOf(parsed) + 1;
-    const next = JSON.stringify({ ...parsed, attempts });
+    const attempts = readAttempts(item) + 1;
+    const next = withAttempts(item, attempts);
+    // Verify the replacement before anything is written or removed: a bad one leaves the item in processing.
+    if (!isJsonObject(next) || readAttempts(next) !== attempts || withAttempts(next, readAttempts(item)) !== withAttempts(item, readAttempts(item))) {
+      throw new Error("DurableQueueClaim.fail: replacement item does not preserve the original");
+    }
     if (attempts < maxAttempts) {
       await this.store.push(queue, next);
       await this.store.remove(processing, item);

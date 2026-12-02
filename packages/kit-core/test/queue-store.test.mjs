@@ -101,3 +101,62 @@ describe("DurableQueueClaim over RedisQueueStore", () => {
     expect(await client.llen("q:processing")).toBe(0);
   });
 });
+
+describe("RedisQueueStore.replayOldest keeps the dead letter durable and the payload exact", () => {
+  const NUMBERS = [
+    "0", "-0", "9007199254740993", "-9007199254740993", "1234567890123456", "123456789012345678901234567890",
+    "0.10000000000000001", "-0.5", "1.0", "1e400", "1e-400", "-0e-0", "1E5", "1e+5", "1e-5", "1.5E+300",
+  ];
+
+  it("rejects every non-object or malformed oldest entry and leaves both keys untouched", async () => {
+    for (const bad of ["", '{"a":', "not json", "null", "true", "1", '"s"', "[]", "[1]", "{}x"]) {
+      await client.flushall();
+      await store.deadLetterPush("dead", bad);
+      await store.deadLetterPush("dead", '{"newer":1}');
+      await expect(store.replayOldest("dead", "q")).rejects.toThrow(/not a JSON object/);
+      expect(await client.lrange("dead", 0, -1)).toEqual(['{"newer":1}', bad]);
+      expect(await client.llen("q")).toBe(0);
+    }
+  });
+
+  it("rejects a non-list destination and keeps the dead letter and the destination value", async () => {
+    await store.deadLetterPush("dead", '{"id":1,"attempts":4}');
+    await client.set("q", "not-a-list");
+    await expect(store.replayOldest("dead", "q")).rejects.toThrow(/not a list/);
+    expect(await client.lrange("dead", 0, -1)).toEqual(['{"id":1,"attempts":4}']);
+    expect(await client.get("q")).toBe("not-a-list");
+  });
+
+  it("moves exactly the oldest entry, resets only top-level attempts, and leaves newer entries alone", async () => {
+    const oldest = '{ "a":[],"b":{},"c":[[],{}],"d":null,"e":true,"s":"x}\\"","o":{"attempts":7},"attempts":5 }';
+    await store.deadLetterPush("dead", oldest);
+    await store.deadLetterPush("dead", '{"newer":1,"attempts":3}');
+    const replayed = await store.replayOldest("dead", "q");
+    const expected = oldest.replace('"attempts":5', '"attempts":0');
+    expect(replayed).toBe(expected);
+    expect(await client.lrange("q", 0, -1)).toEqual([expected]);
+    expect(await client.lrange("dead", 0, -1)).toEqual(['{"newer":1,"attempts":3}']);
+  });
+
+  it("adds attempts 0 to an item without one, including an empty object", async () => {
+    await store.deadLetterPush("dead", "{}");
+    expect(await store.replayOldest("dead", "q")).toBe('{"attempts":0}');
+    await store.deadLetterPush("dead", '{"id":1}');
+    expect(await store.replayOldest("dead", "q")).toBe('{"id":1,"attempts":0}');
+  });
+
+  for (const n of NUMBERS) {
+    it(`replays ${n} exactly at every nesting position`, async () => {
+      for (const [input, expected] of [
+        [`{"n":${n},"attempts":2}`, `{"n":${n},"attempts":0}`],
+        [`{"o":{"n":${n}},"attempts":2}`, `{"o":{"n":${n}},"attempts":0}`],
+        [`{"a":[${n},[${n}]],"attempts":2}`, `{"a":[${n},[${n}]],"attempts":0}`],
+      ]) {
+        await client.flushall();
+        await store.deadLetterPush("dead", input);
+        expect(await store.replayOldest("dead", "q")).toBe(expected);
+        expect(await client.lrange("q", 0, -1)).toEqual([expected]);
+      }
+    });
+  }
+});
