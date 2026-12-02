@@ -172,6 +172,31 @@ describe("slashbinSignatureMiddleware first occurrence of the signature header",
     }
   }
 
+  // One physical field holding a comma is one malformed value, never a repeated field.
+  for (const names of casings) {
+    for (const [label, value] of [
+      ["empty comma suffix", `${good},`],
+      ["junk suffix", `${good},junk`],
+      ["another signature", `${good},${other}`],
+      ["whitespace after comma", `${good}, junk`],
+      ["multiple commas", `${good},,junk,`],
+    ]) {
+      it(`${names[0]}: single field with ${label} is bad-signature`, async () => {
+        const r = await postRepeated(names, [value]);
+        expect(r.status).toBe(401);
+        expect(r.handlerRuns).toBe(0);
+        expect(r.logs).toHaveLength(1);
+        expect(r.logs[0].reason).toBe("bad-signature");
+        expect(JSON.stringify(r.logs)).not.toContain(good);
+      });
+    }
+    it(`${names[0]}: malformed first field is refused even when a later field is valid`, async () => {
+      const r = await postRepeated(names, [`${good},junk`, good]);
+      expect(r).toMatchObject({ status: 401, handlerRuns: 0 });
+      expect(r.logs[0].reason).toBe("bad-signature");
+    });
+  }
+
   it("accepts a valid first occurrence under either rotation key", async () => {
     expect((await postRepeated(["x-slashbin-signature"], [sign("k2", body), "junk"], ["k1", "k2"])).status).toBe(204);
   });
@@ -200,7 +225,6 @@ describe("slashbinSignatureMiddleware first occurrence of the signature header",
     expect(run({ [h]: good }).nexts).toBe(1);
     expect(run({ [h]: [good] }).nexts).toBe(1);
     expect(run({ [h]: [good, "junk"] }).nexts).toBe(1);
-    expect(run({ [h]: `${good}, junk` }).nexts).toBe(1);
     expect(run({ "X-Slashbin-Signature": [good, "junk"] }).nexts).toBe(1);
     for (const headers of [{}, { [h]: undefined }, { [h]: [] }, { [h]: "" }, { [h]: ["", good] }]) {
       const r = run(headers);
@@ -208,7 +232,11 @@ describe("slashbinSignatureMiddleware first occurrence of the signature header",
       expect(r.logs).toHaveLength(1);
       expect(r.logs[0].reason).toBe("missing-header");
     }
-    for (const headers of [{ [h]: "junk" }, { [h]: ["junk", good] }, { [h]: other }]) {
+    for (const headers of [
+      { [h]: "junk" }, { [h]: ["junk", good] }, { [h]: other },
+      { [h]: `${good},` }, { [h]: `${good},junk` }, { [h]: `${good}, junk` }, { [h]: `${good},${other}` }, { [h]: `${good},,x` },
+      { [h]: ` ${good}` }, { [h]: `${good} ` }, { [h]: [` ${good}`, good] }, { [h]: [`${good},junk`] },
+    ]) {
       const r = run(headers);
       expect(r).toMatchObject({ nexts: 0, code: 401 });
       expect(r.logs[0].reason).toBe("bad-signature");

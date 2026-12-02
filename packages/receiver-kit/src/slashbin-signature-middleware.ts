@@ -10,7 +10,7 @@ export function slashbinSignatureMiddleware(
     const result = verifier.verify({
       source: opts.source,
       rawBody: Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0),
-      headers: firstSignatureOccurrence(req.headers),
+      headers: firstSignatureOccurrence(req),
     });
     if (result.ok) return next();
 
@@ -30,13 +30,21 @@ export function slashbinSignatureMiddleware(
 
 const SIGNATURE_HEADER = "x-slashbin-signature";
 
-// Node joins repeated fields into one comma-separated string, so a valid first
-// occurrence arrives as "sha256=<hex>, junk". A signature value never contains a
-// comma, so the first occurrence is everything before the first one. Later
-// occurrences cannot change the decision. Verification itself stays with the verifier.
-function firstSignatureOccurrence(headers: IncomingHeaders): IncomingHeaders {
-  const name = Object.keys(headers).find((key) => key.toLowerCase() === SIGNATURE_HEADER);
-  const raw = name === undefined ? undefined : headers[name];
-  const first = Array.isArray(raw) ? raw[0] : raw;
-  return { [SIGNATURE_HEADER]: first?.split(",")[0]?.trim() };
+// req.headers joins repeated fields with ", ", so "sig, junk" cannot be told apart from one
+// malformed field "sig,junk". req.rawHeaders keeps each physical field, so the first
+// occurrence is taken whole from there. Anything else about it (a comma suffix, stray
+// whitespace) reaches the verifier unchanged and fails as bad-signature. Without rawHeaders
+// (a hand-built request) the first element of the headers value is used, also unaltered.
+// Later occurrences cannot change the decision. Validation stays with the verifier.
+function firstSignatureOccurrence(req: Pick<Request, "headers" | "rawHeaders">): IncomingHeaders {
+  const raw = req.rawHeaders;
+  if (Array.isArray(raw)) {
+    for (let i = 0; i + 1 < raw.length; i += 2) {
+      if (raw[i]?.toLowerCase() === SIGNATURE_HEADER) return { [SIGNATURE_HEADER]: raw[i + 1] };
+    }
+    return {};
+  }
+  const name = Object.keys(req.headers).find((key) => key.toLowerCase() === SIGNATURE_HEADER);
+  const value = name === undefined ? undefined : req.headers[name];
+  return { [SIGNATURE_HEADER]: Array.isArray(value) ? value[0] : value };
 }
