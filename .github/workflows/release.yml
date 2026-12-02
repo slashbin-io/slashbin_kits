@@ -1,6 +1,6 @@
 name: Release
 
-# Publishes slashbin-kit-core on every push to develop (the `next` channel) or
+# Publishes slashbin-kit-core and slashbin-receiver-kit on every push to develop (the `next` channel) or
 # main (`latest`), and — win or lose — says what happened. .releaserc.json owns
 # the branch, channel and package; this workflow only runs it.
 
@@ -68,8 +68,8 @@ jobs:
           LAST_TAG: ${{ steps.release.outputs.last-tag }}
         run: |
           log="$RUNNER_TEMP/semantic-release.log"
-          # The published package is the one at pkgRoot, not the private root.
-          package="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("packages/kit-core/package.json","utf8")).name)')"
+          # The published packages are the ones at each pkgRoot in .releaserc.json, not the private root.
+          packages="$(node -e 'for (const d of ["kit-core","receiver-kit"]) console.log(JSON.parse(require("fs").readFileSync(`packages/${d}/package.json`,"utf8")).name)')"
 
           summary() { echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
 
@@ -98,26 +98,32 @@ jobs:
             exit 0
           fi
 
-          # semantic-release's word is not enough: poll until the registry serves it.
+          # semantic-release's word is not enough: poll until the registry serves each package.
           attempts=21
-          served=""
-          for attempt in $(seq 1 "$attempts"); do
-            served="$(npm view "$package@$RELEASED_VERSION" version 2>/dev/null || true)"
-            if [ "$served" = "$RELEASED_VERSION" ]; then
-              break
+          failed=0
+          for package in $packages; do
+            served=""
+            for attempt in $(seq 1 "$attempts"); do
+              served="$(npm view "$package@$RELEASED_VERSION" version 2>/dev/null || true)"
+              if [ "$served" = "$RELEASED_VERSION" ]; then
+                break
+              fi
+              if [ "$attempt" -lt "$attempts" ]; then
+                sleep 15
+              fi
+            done
+
+            if [ "$served" != "$RELEASED_VERSION" ]; then
+              summary "**Published \`$RELEASED_VERSION\`, but the registry will not serve \`$package\`.**"
+              summary ""
+              summary "\`npm view $package@$RELEASED_VERSION version\` returned \`${served:-nothing}\` after $attempts attempts over ~5 minutes. Re-check the registry directly before concluding the publish failed."
+              failed=1
+            else
+              summary "**Published \`$package@$RELEASED_VERSION\`** (previous tag \`$LAST_TAG\`)."
+              summary ""
+              summary "Verified servable: \`npm view $package@$RELEASED_VERSION version\` → \`$served\`."
             fi
-            if [ "$attempt" -lt "$attempts" ]; then
-              sleep 15
-            fi
+            summary ""
           done
 
-          if [ "$served" != "$RELEASED_VERSION" ]; then
-            summary "**Published \`$RELEASED_VERSION\`, but the registry will not serve it.**"
-            summary ""
-            summary "\`npm view $package@$RELEASED_VERSION version\` returned \`${served:-nothing}\` after $attempts attempts over ~5 minutes. Re-check the registry directly before concluding the publish failed."
-            exit 1
-          fi
-
-          summary "**Published \`$package@$RELEASED_VERSION\`** (previous tag \`$LAST_TAG\`)."
-          summary ""
-          summary "Verified servable: \`npm view $package@$RELEASED_VERSION version\` → \`$served\`."
+          exit "$failed"
