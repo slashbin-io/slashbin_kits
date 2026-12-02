@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import express from "express";
 import { describe, expect, it } from "vitest";
 import { ReceiverSignatureVerifier, slashbinSignatureMiddleware } from "../dist/index.js";
@@ -107,5 +107,112 @@ describe("slashbinSignatureMiddleware", () => {
       expect(r.logs[0].obj).toEqual({ event: "slashbin.signature.rejected", source: "test-source", reason, signingKeys: keys.length });
       expect(JSON.stringify(r.logs)).not.toContain(sign("x", body));
     }
+  });
+});
+
+describe("slashbinSignatureMiddleware first occurrence of the signature header", () => {
+  const good = sign("k", body);
+  const other = sign("x", body);
+
+  // Repeated HTTP fields go through a real socket, so Node does the normalizing.
+  async function postRepeated(names, values, keys = ["k"]) {
+    const logs = [];
+    let handlerRuns = 0;
+    const app = express();
+    app.post(
+      "/hook",
+      express.raw({ type: "*/*" }),
+      slashbinSignatureMiddleware(new ReceiverSignatureVerifier({ keys }), {
+        source: "test-source",
+        logger: { warn: (obj) => logs.push(obj) },
+      }),
+      (_req, res) => { handlerRuns += 1; res.sendStatus(204); },
+    );
+    const server = createServer(app).listen(0, "127.0.0.1");
+    await new Promise((r) => server.once("listening", r));
+    try {
+      const raw = ["host", "127.0.0.1", "content-type", "application/json", "content-length", String(body.length)];
+      values.forEach((value, i) => raw.push(names[i % names.length], value));
+      const status = await new Promise((resolve, reject) => {
+        const req = httpRequest({ host: "127.0.0.1", port: server.address().port, path: "/hook", method: "POST", headers: raw }, (res) => {
+          res.resume();
+          res.on("end", () => resolve(res.statusCode));
+        });
+        req.on("error", reject);
+        req.end(body);
+      });
+      return { status, logs, handlerRuns };
+    } finally {
+      server.close();
+    }
+  }
+
+  const casings = [["x-slashbin-signature"], ["X-SLASHBIN-SIGNATURE"], ["X-Slashbin-Signature", "x-SLASHBIN-signature"]];
+
+  for (const names of casings) {
+    for (const [label, values, ok, reason] of [
+      ["valid then junk", [good, "junk"], true],
+      ["valid then valid", [good, good], true],
+      ["valid then another key's signature", [good, other], true],
+      ["junk then valid", ["junk", good], false, "bad-signature"],
+      ["wrong-key then valid", [other, good], false, "bad-signature"],
+      ["empty then valid", ["", good], false, "missing-header"],
+    ]) {
+      it(`${names.join("/")}: ${label}`, async () => {
+        const r = await postRepeated(names, values);
+        if (ok) {
+          expect(r).toMatchObject({ status: 204, handlerRuns: 1, logs: [] });
+        } else {
+          expect(r.status).toBe(401);
+          expect(r.handlerRuns).toBe(0);
+          expect(r.logs).toHaveLength(1);
+          expect(r.logs[0].reason).toBe(reason);
+        }
+      });
+    }
+  }
+
+  it("accepts a valid first occurrence under either rotation key", async () => {
+    expect((await postRepeated(["x-slashbin-signature"], [sign("k2", body), "junk"], ["k1", "k2"])).status).toBe(204);
+  });
+
+  it("reports missing-key for zero keys even with a valid first occurrence", async () => {
+    const r = await postRepeated(["x-slashbin-signature"], [good, "junk"], []);
+    expect(r.status).toBe(401);
+    expect(r.logs[0].reason).toBe("missing-key");
+  });
+
+  // Direct calls cover the header shapes Node never produces from a socket.
+  function run(headers, keys = ["k"]) {
+    const logs = [];
+    const res = { code: 0, status(c) { this.code = c; return this; }, json() {} };
+    let nexts = 0;
+    slashbinSignatureMiddleware(new ReceiverSignatureVerifier({ keys }), { source: "s", logger: { warn: (o) => logs.push(o) } })(
+      { body, headers },
+      res,
+      () => { nexts += 1; },
+    );
+    return { nexts, code: res.code, logs };
+  }
+
+  it("handles scalar, array, empty-array, absent and undefined header shapes", () => {
+    const h = "x-slashbin-signature";
+    expect(run({ [h]: good }).nexts).toBe(1);
+    expect(run({ [h]: [good] }).nexts).toBe(1);
+    expect(run({ [h]: [good, "junk"] }).nexts).toBe(1);
+    expect(run({ [h]: `${good}, junk` }).nexts).toBe(1);
+    expect(run({ "X-Slashbin-Signature": [good, "junk"] }).nexts).toBe(1);
+    for (const headers of [{}, { [h]: undefined }, { [h]: [] }, { [h]: "" }, { [h]: ["", good] }]) {
+      const r = run(headers);
+      expect(r).toMatchObject({ nexts: 0, code: 401 });
+      expect(r.logs).toHaveLength(1);
+      expect(r.logs[0].reason).toBe("missing-header");
+    }
+    for (const headers of [{ [h]: "junk" }, { [h]: ["junk", good] }, { [h]: other }]) {
+      const r = run(headers);
+      expect(r).toMatchObject({ nexts: 0, code: 401 });
+      expect(r.logs[0].reason).toBe("bad-signature");
+    }
+    expect(run({ [h]: good }, []).logs[0].reason).toBe("missing-key");
   });
 });
