@@ -1,0 +1,123 @@
+name: Release
+
+# Publishes slashbin-kit-core on every push to develop (the `next` channel) or
+# main (`latest`), and — win or lose — says what happened. .releaserc.json owns
+# the branch, channel and package; this workflow only runs it.
+
+on:
+  push:
+    branches: [develop, main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    uses: ./.github/workflows/verify.yml
+
+  release:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          registry-url: https://registry.npmjs.org
+
+      - run: npm ci
+      - run: npm run build
+
+      - name: Release
+        id: release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -o pipefail
+
+          echo "last-tag=$(git describe --tags --abbrev=0 2>/dev/null || echo 'no previous tag')" >> "$GITHUB_OUTPUT"
+
+          log="$RUNNER_TEMP/semantic-release.log"
+          status=0
+          npx semantic-release 2>&1 | tee "$log" || status=$?
+
+          strip_ansi() { sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' "$log"; }
+          version="$(strip_ansi | sed -nE 's/.*Published release ([0-9][^ ]*) on .*/\1/p' | tail -n 1)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+          exit "$status"
+
+      - name: Release outcome
+        # `always()` is load-bearing: without it this step is skipped exactly
+        # when the release step fails, which is the case it exists to show.
+        if: always()
+        env:
+          RELEASE_RESULT: ${{ steps.release.conclusion }}
+          RELEASED_VERSION: ${{ steps.release.outputs.version }}
+          LAST_TAG: ${{ steps.release.outputs.last-tag }}
+        run: |
+          log="$RUNNER_TEMP/semantic-release.log"
+          # The published package is the one at pkgRoot, not the private root.
+          package="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("packages/kit-core/package.json","utf8")).name)')"
+
+          summary() { echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
+
+          summary "## Release outcome"
+          summary ""
+
+          if [ "$RELEASE_RESULT" != "success" ]; then
+            summary "**Nothing was published — the release step \`$RELEASE_RESULT\`.**"
+            summary ""
+            if [ -s "$log" ]; then
+              summary "Last lines of \`semantic-release\` output:"
+              summary ""
+              summary '```'
+              tail -n 30 "$log" >> "$GITHUB_STEP_SUMMARY"
+              summary '```'
+            else
+              summary "The release step produced no output — an earlier step in this job failed."
+            fi
+            exit 0
+          fi
+
+          if [ -z "$RELEASED_VERSION" ]; then
+            summary "**No release — no releasable commits since \`$LAST_TAG\`.**"
+            summary ""
+            summary "\`@semantic-release/commit-analyzer\` decides what publishes: \`feat:\`, \`fix:\`, \`perf:\` and breaking changes release; \`chore:\`, \`docs:\`, \`test:\`, \`refactor:\` and \`ci:\` do not."
+            exit 0
+          fi
+
+          # semantic-release's word is not enough: poll until the registry serves it.
+          attempts=21
+          served=""
+          for attempt in $(seq 1 "$attempts"); do
+            served="$(npm view "$package@$RELEASED_VERSION" version 2>/dev/null || true)"
+            if [ "$served" = "$RELEASED_VERSION" ]; then
+              break
+            fi
+            if [ "$attempt" -lt "$attempts" ]; then
+              sleep 15
+            fi
+          done
+
+          if [ "$served" != "$RELEASED_VERSION" ]; then
+            summary "**Published \`$RELEASED_VERSION\`, but the registry will not serve it.**"
+            summary ""
+            summary "\`npm view $package@$RELEASED_VERSION version\` returned \`${served:-nothing}\` after $attempts attempts over ~5 minutes. Re-check the registry directly before concluding the publish failed."
+            exit 1
+          fi
+
+          summary "**Published \`$package@$RELEASED_VERSION\`** (previous tag \`$LAST_TAG\`)."
+          summary ""
+          summary "Verified servable: \`npm view $package@$RELEASED_VERSION version\` → \`$served\`."

@@ -1,0 +1,21 @@
+{
+  "name": "slashbin-kits",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/kit-core",
+    "packages/receiver-kit",
+    "packages/ingest-kit"
+  ],
+  "scripts": {
+    "check": "npm run check --workspaces --if-present",
+    "build": "npm run build --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present"
+  },
+  "devDependencies": {
+    "semantic-release": "^25.0.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
