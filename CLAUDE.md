@@ -48,3 +48,8 @@ The Engineering Manager chooses the stack, package boundaries and implementation
 - **EM Epic:** [Receiver and ingest kits (#3753)](https://github.com/slashbin-io/slashbin-engineering-manager/issues/3753)
 - **Target:** Engineering setup and breakdown under the existing epic, followed by kit implementation and first-party adoption.
 - **Current scaffold:** Context and MIT license; engineering setup and implementation follow.
+
+## Engineering standards
+
+- **Queue-worker default.** Async work claims from a Redis list with `BLMOVE queue queue:processing RIGHT LEFT`, acks with `LREM` only after the handler succeeds, counts retries in an `attempts` field, dead-letters after `maxAttempts` into a sink the adopter injects, and reconciles `:processing` back into the queue once at boot. `DurableQueueClaim` in `packages/kit-core` is the only code that mutates a queue list and its processing list; adopters call it and never touch the lists directly. Delivery is at-least-once, so business actions must be idempotent. The kit never sleeps: backoff and rate limits belong to the adopter's loop. Rejected: BRPOP then process (a crash loses the item) and a timer sweep of `:processing` (it steals items from a live handler).
+- **Verify.** `npm ci && npm run check && npm run build && npm test` at the repo root. The `QueueStore` tests spawn a throwaway `redis-server` from PATH (override with `REDIS_SERVER_BIN`), so it must be installed.
