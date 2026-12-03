@@ -3,6 +3,12 @@
   "version": "0.0.0",
   "description": "Shared queue-claim primitives for Slashbin receiver and ingest kits: at-least-once claim, ack, retry and boot reconcile over Redis lists.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/slashbin-io/slashbin_kits.git",
+    "directory": "packages/kit-core"
+  },
+  "homepage": "https://github.com/slashbin-io/slashbin_kits/tree/main/packages/kit-core#readme",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -12,7 +18,9 @@
       "default": "./dist/index.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "publishConfig": {
     "access": "public"
   },
