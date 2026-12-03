@@ -74,3 +74,12 @@ export const rotating = new ReceiverSignatureVerifier({
 Source and issues: <https://github.com/slashbin-io/slashbin_kits>
 
 MIT licence.
+
+## Event ID claim
+
+`EventIdClaim` reads the event ID from `slashbin_job_id` in the body, else the `x-slashbin-job-id` header, and claims `(source, event ID)` through a `ClaimStore` that you implement over your own storage. `InMemoryClaimStore` is a non-durable test double.
+
+- A blank or whitespace-only ID counts as absent: `claim()` returns `refused` and the store is not called. Respond `400 { "error": "Missing event id" }`.
+- A non-blank ID is stored exactly as sent.
+- `claimed`: enqueue, and call `release(eventId)` if the enqueue fails so the sender's retry enqueues once. `duplicate`: do not enqueue; respond 202.
+- A `ClaimStore` error rejects `claim()`. It is never reported as a duplicate; respond 500 so the sender retries.
