@@ -89,21 +89,31 @@ export function readAttempts(raw: string): number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0;
 }
 
-/** The item with its top-level `attempts` set to `attempts`; every other byte is unchanged. */
-export function withAttempts(raw: string, attempts: number): string {
+/** The item with every top-level member named `key` set to `valueText` (JSON text), or appended when absent; every other byte is unchanged. */
+function withMember(raw: string, key: string, valueText: string): string {
   const { members, insertAt } = scanObject(raw);
-  const existing = members.filter((m) => m.key === "attempts");
+  const existing = members.filter((m) => m.key === key);
   if (existing.length === 0) {
-    const member = `"attempts":${attempts}`;
+    const member = `${JSON.stringify(key)}:${valueText}`;
     return `${raw.slice(0, insertAt)}${members.length > 0 ? "," : ""}${member}${raw.slice(insertAt)}`;
   }
   let out = "";
   let from = 0;
   for (const m of existing) {
-    out += raw.slice(from, m.valueStart) + String(attempts);
+    out += raw.slice(from, m.valueStart) + valueText;
     from = m.valueEnd;
   }
   return out + raw.slice(from);
+}
+
+/** The item with its top-level `attempts` set to `attempts`; every other byte is unchanged. */
+export function withAttempts(raw: string, attempts: number): string {
+  return withMember(raw, "attempts", String(attempts));
+}
+
+/** The item with its top-level `last_error` set to `reason`; every other byte is unchanged. */
+export function withLastError(raw: string, reason: string): string {
+  return withMember(raw, "last_error", JSON.stringify(reason));
 }
 
 /** True when `raw` parses as a JSON object (not null, an array or a scalar). */
