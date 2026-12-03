@@ -28,7 +28,7 @@ const claim = new DurableQueueClaim(store, {
   queue: "events",
   processing: "events:processing",
   maxAttempts: 8,
-  deadLetter: (item, reason) => store.deadLetterPush("events:dead", `${reason}:${item}`),
+  deadLetter: (item, reason) => store.deadLetterPush("events:dead", JSON.stringify({ ...JSON.parse(item), last_error: reason })),
 });
 
 async function handle(item: string): Promise<void> {

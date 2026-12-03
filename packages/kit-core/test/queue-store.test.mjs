@@ -67,6 +67,14 @@ describe("RedisQueueStore", () => {
     expect(await client.lrange("dead", 0, -1)).toEqual(["new", "old"]);
   });
 
+  it("peekOldest returns up to limit entries oldest first and writes nothing", async () => {
+    for (const e of ["a", "b", "c"]) await store.deadLetterPush("dead", e);
+    expect(await store.peekOldest("dead", 2)).toEqual(["a", "b"]);
+    expect(await store.peekOldest("dead", 10)).toEqual(["a", "b", "c"]);
+    expect(await store.peekOldest("missing", 2)).toEqual([]);
+    expect(await client.lrange("dead", 0, -1)).toEqual(["c", "b", "a"]);
+  });
+
   it("replayOldest replays the oldest dead letter with attempts reset to 0, atomically", async () => {
     await store.deadLetterPush("dead", JSON.stringify({ id: 1, attempts: 8 }));
     await store.deadLetterPush("dead", JSON.stringify({ id: 2, attempts: 8 }));
