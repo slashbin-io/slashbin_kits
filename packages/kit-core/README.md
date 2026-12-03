@@ -18,7 +18,7 @@ npm install slashbin-kit-core ioredis
 
 ```ts
 import { Redis } from "ioredis";
-import { DurableQueueClaim, RedisQueueStore } from "slashbin-kit-core";
+import { DurableQueueClaim, RedisQueueStore, deadLetterEntry } from "slashbin-kit-core";
 
 const client = new Redis();
 const blockingClient = new Redis({ maxRetriesPerRequest: null });
@@ -28,7 +28,7 @@ const claim = new DurableQueueClaim(store, {
   queue: "events",
   processing: "events:processing",
   maxAttempts: 8,
-  deadLetter: (item, reason) => store.deadLetterPush("events:dead", JSON.stringify({ ...JSON.parse(item), last_error: reason })),
+  deadLetter: (item, reason) => store.deadLetterPush("events:dead", deadLetterEntry(item, reason)),
 });
 
 async function handle(item: string): Promise<void> {
@@ -50,7 +50,9 @@ export async function run(): Promise<void> {
 }
 ```
 
-Items are UTF-8 JSON object strings. The kit reads and writes only the top-level `attempts` member.
+Items are UTF-8 JSON object strings. The kit reads and writes only the top-level `attempts` member, as text, so your other values are never re-encoded.
+
+`deadLetterEntry(item, reason)` builds the dead-letter text for your sink. An object keeps every byte and gains a top-level `last_error`. An item that is not a JSON object (invalid JSON, or valid JSON of another type) is stored as `[reason, item]` with the exact original text at index 1; `replayDeadLetters` and its dry run refuse it and leave it in place. Do not `JSON.parse` and `JSON.stringify` an item in your sink: that rewrites large and exponent numbers.
 
 ## What to know
 
