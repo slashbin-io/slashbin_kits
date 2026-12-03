@@ -3,6 +3,12 @@
   "version": "0.0.0",
   "description": "Receiver-side kit for code behind a Slashbin destination: fail-closed, multi-key verification of Slashbin's delivery signature.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/slashbin-io/slashbin_kits.git",
+    "directory": "packages/receiver-kit"
+  },
+  "homepage": "https://github.com/slashbin-io/slashbin_kits/tree/main/packages/receiver-kit#readme",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -12,7 +18,9 @@
       "default": "./dist/index.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "publishConfig": {
     "access": "public"
   },
