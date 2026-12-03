@@ -18,6 +18,9 @@ export interface QueueStore {
   /** LPUSH deadKey item. The OLDEST dead letter is at the tail. */
   deadLetterPush(deadKey: string, item: string): Promise<void>;
 
+  /** LRANGE deadKey: up to `limit` entries, oldest first. Writes nothing. */
+  peekOldest(deadKey: string, limit: number): Promise<string[]>;
+
   /**
    * Replays the OLDEST dead letter: sets its top-level attempts to 0 as text (every other byte unchanged),
    * then moves it with one Lua EVAL that checks the destination is a list and the entry is still the oldest.
@@ -78,6 +81,11 @@ export class RedisQueueStore implements QueueStore {
 
   async deadLetterPush(deadKey: string, item: string): Promise<void> {
     await this.client.lpush(deadKey, item);
+  }
+
+  async peekOldest(deadKey: string, limit: number): Promise<string[]> {
+    const tailFirst = await this.client.lrange(deadKey, -limit, -1);
+    return tailFirst.reverse();
   }
 
   async replayOldest(deadKey: string, queue: string): Promise<string | null> {

@@ -24,6 +24,17 @@ export function createMemoryStore() {
       return n;
     },
     deadLetterPush: async (k, i) => { list(k).unshift(i); },
-    replayOldest: async () => null,
+    peekOldest: async (k, n) => list(k).slice(-n).reverse(),
+    replayOldest: async (k, q) => {
+      const oldest = list(k).at(-1);
+      if (oldest === undefined) return null;
+      let parsed;
+      try { parsed = JSON.parse(oldest); } catch { parsed = null; }
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("not a JSON object");
+      const replacement = oldest.replace(/"attempts":\d+/, '"attempts":0');
+      list(k).pop();
+      list(q).unshift(replacement);
+      return replacement;
+    },
   };
 }
