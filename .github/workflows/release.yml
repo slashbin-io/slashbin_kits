@@ -1,6 +1,6 @@
 name: Release
 
-# Publishes slashbin-kit-core and slashbin-receiver-kit on every push to develop (the `next` channel) or
+# Publishes slashbin-kit-core, slashbin-receiver-kit and slashbin-ingest-kit on every push to develop (the `next` channel) or
 # main (`latest`), and — win or lose — says what happened. .releaserc.json owns
 # the branch, channel and package; this workflow only runs it.
 
@@ -69,7 +69,7 @@ jobs:
         run: |
           log="$RUNNER_TEMP/semantic-release.log"
           # The published packages are the ones at each pkgRoot in .releaserc.json, not the private root.
-          packages="$(node -e 'for (const d of ["kit-core","receiver-kit"]) console.log(JSON.parse(require("fs").readFileSync(`packages/${d}/package.json`,"utf8")).name)')"
+          packages="$(node -e 'for (const d of ["kit-core","receiver-kit","ingest-kit"]) console.log(JSON.parse(require("fs").readFileSync(`packages/${d}/package.json`,"utf8")).name)')"
 
           summary() { echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
 

@@ -1,6 +1,37 @@
 {
   "name": "slashbin-ingest-kit",
   "version": "0.0.0",
-  "private": true,
-  "description": "Placeholder workspace. No code yet; a later work item fills it."
+  "description": "Ingest-side kit for your ingest service: signs the raw body of a POST into Slashbin to the project's signature contract, and refuses to sign without a key.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/slashbin-io/slashbin_kits.git",
+    "directory": "packages/ingest-kit"
+  },
+  "homepage": "https://github.com/slashbin-io/slashbin_kits/tree/main/packages/ingest-kit#readme",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "build": "tsc",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0",
+    "vitest": "^3.0.0"
+  }
 }
